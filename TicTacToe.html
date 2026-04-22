@@ -1,0 +1,271 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Ultimate Tic-Tac-Toe</title>
+    <script src="https://cdn.jsdelivr.net/npm/phaser@3.55.2/dist/phaser.min.js"></script>
+    <style>
+        :root { --bg-color: #050510; --text-color: #00ffff; --glow: #00ffff; --btn-bg: #101020; }
+        [data-theme="light"] { --bg-color: #f0f0f0; --text-color: #ff00ff; --glow: #ff00ff; --btn-bg: #e0e0e0; }
+        body { 
+            background-color: var(--bg-color); 
+            color: var(--text-color); 
+            font-family: 'Courier New', Courier, monospace; 
+            display: flex; 
+            flex-direction: column; 
+            align-items: center; 
+            margin: 0; 
+            padding: 10px; 
+            transition: background-color 0.3s, color 0.3s;
+        }
+        .controls { margin-bottom: 20px; display: flex; gap: 10px; flex-wrap: wrap; justify-content: center; }
+        button, select { 
+            padding: 10px; font-size: 16px; cursor: pointer; border: 2px solid var(--glow); 
+            border-radius: 5px; background: var(--btn-bg); color: var(--text-color);
+            box-shadow: 0 0 10px var(--glow); text-shadow: 0 0 5px var(--glow);
+        }
+        #game-container { 
+            box-shadow: 0px 0px 30px var(--glow); background: transparent; 
+            border: 2px solid var(--glow); border-radius: 10px;
+        }
+        canvas { max-width: 100%; height: auto; }
+    </style>
+</head>
+<body>
+    <div class="controls">
+        <button id="themeToggle">Toggle Light/Dark Mode</button>
+        <select id="gameMode">
+            <option value="pvp">Local PvP</option>
+            <option value="easy">AI (Easy)</option>
+            <option value="medium">AI (Medium)</option>
+            <option value="hard">AI (Hard)</option>
+            <option value="online">Online PvP (GitHub - WIP)</option>
+        </select>
+        <button id="resetBtn">Restart</button>
+        <h3 id="statusText">Player X's Turn (Any Board)</h3>
+    </div>
+    <div id="game-container"></div>
+
+    <script>
+        // --- UI & Theme Setup ---
+        const themeToggle = document.getElementById('themeToggle');
+        themeToggle.addEventListener('click', () => {
+            const currentTheme = document.body.getAttribute('data-theme');
+            document.body.setAttribute('data-theme', currentTheme === 'light' ? 'dark' : 'light');
+            if (window.gameScene) window.gameScene.drawBoard(); // Redraw lines based on theme
+        });
+
+        // --- Phaser Logic ---
+        class GameScene extends Phaser.Scene {
+            constructor() { super('GameScene'); }
+
+            create() {
+                window.gameScene = this; // Global ref for theme redrawing
+                this.boardSize = this.sys.game.config.width;
+                this.cellSize = this.boardSize / 9;
+                this.graphics = this.add.graphics();
+                this.textObjects = [];
+                
+                this.resetGameState();
+                
+                this.input.on('pointerdown', this.handleClick, this);
+                document.getElementById('resetBtn').addEventListener('click', () => this.resetGameState());
+                document.getElementById('gameMode').addEventListener('change', () => this.resetGameState());
+            }
+
+            resetGameState() {
+                // 9 macro boards, each with 9 micro cells (0 = empty, 1 = X, 2 = O)
+                this.grid = Array(9).fill(null).map(() => Array(9).fill(0));
+                this.macroStatus = Array(9).fill(0); // 0=playing, 1=X won, 2=O won, 3=Tie
+                this.activeMacro = -1; // -1 means any board
+                this.currentPlayer = 1; // 1 = X, 2 = O
+                this.gameOver = false;
+                
+                this.textObjects.forEach(txt => txt.destroy());
+                this.textObjects = [];
+                this.updateStatusText();
+                this.drawBoard();
+            }
+
+            drawBoard() {
+                this.graphics.clear();
+                
+                const isLight = document.body.getAttribute('data-theme') === 'light';
+                const lineColor = isLight ? 0xff00ff : 0x00ffff;
+                const activeHighlight = 0x39ff14;
+
+                // Highlight active macro board
+                if (this.activeMacro !== -1 && !this.gameOver) {
+                    this.graphics.fillStyle(activeHighlight, 0.15);
+                    const row = Math.floor(this.activeMacro / 3);
+                    const col = this.activeMacro % 3;
+                    this.graphics.fillRect(col * (this.boardSize / 3), row * (this.boardSize / 3), this.boardSize / 3, this.boardSize / 3);
+                }
+
+                // Draw micro grid lines
+                this.graphics.lineStyle(1, lineColor, 0.3);
+                for (let i = 1; i < 9; i++) {
+                    if (i % 3 !== 0) {
+                        this.graphics.moveTo(i * this.cellSize, 0);
+                        this.graphics.lineTo(i * this.cellSize, this.boardSize);
+                        this.graphics.moveTo(0, i * this.cellSize);
+                        this.graphics.lineTo(this.boardSize, i * this.cellSize);
+                    }
+                }
+                
+                // Draw macro grid lines
+                this.graphics.lineStyle(4, lineColor, 1);
+                for (let i = 1; i < 3; i++) {
+                    this.graphics.moveTo(i * (this.boardSize / 3), 0);
+                    this.graphics.lineTo(i * (this.boardSize / 3), this.boardSize);
+                    this.graphics.moveTo(0, i * (this.boardSize / 3));
+                    this.graphics.lineTo(this.boardSize, i * (this.boardSize / 3));
+                }
+                this.graphics.strokePath();
+            }
+
+            handleClick(pointer) {
+                if (this.gameOver || (this.currentPlayer === 2 && document.getElementById('gameMode').value !== 'pvp')) return;
+
+                const col = Math.floor(pointer.x / this.cellSize);
+                const row = Math.floor(pointer.y / this.cellSize);
+                
+                const macroCol = Math.floor(col / 3);
+                const macroRow = Math.floor(row / 3);
+                const macroIndex = macroRow * 3 + macroCol;
+                
+                const microCol = col % 3;
+                const microRow = row % 3;
+                const microIndex = microRow * 3 + microCol;
+
+                if (this.macroStatus[macroIndex] !== 0) return;
+                if (this.activeMacro !== -1 && this.activeMacro !== macroIndex) return;
+                if (this.grid[macroIndex][microIndex] !== 0) return;
+
+                this.makeMove(macroIndex, microIndex);
+            }
+
+            makeMove(macroIndex, microIndex) {
+                this.grid[macroIndex][microIndex] = this.currentPlayer;
+                this.drawSymbol(macroIndex, microIndex, this.currentPlayer);
+
+                if (this.checkWin(this.grid[macroIndex])) {
+                    this.macroStatus[macroIndex] = this.currentPlayer;
+                    this.drawMacroSymbol(macroIndex, this.currentPlayer);
+                } else if (!this.grid[macroIndex].includes(0)) {
+                    this.macroStatus[macroIndex] = 3; // Tie
+                }
+
+                if (this.checkWin(this.macroStatus)) {
+                    this.gameOver = true;
+                    document.getElementById('statusText').innerText = `Player ${this.currentPlayer === 1 ? 'X' : 'O'} WINS!`;
+                    return;
+                }
+
+                this.activeMacro = this.macroStatus[microIndex] === 0 ? microIndex : -1;
+                this.currentPlayer = this.currentPlayer === 1 ? 2 : 1;
+                
+                this.updateStatusText();
+                this.drawBoard();
+
+                // Trigger AI if it's O's turn
+                const mode = document.getElementById('gameMode').value;
+                if (this.currentPlayer === 2 && mode !== 'pvp' && mode !== 'online') {
+                    setTimeout(() => this.makeAIMove(mode), 400);
+                }
+            }
+
+            checkWin(arr) {
+                const lines = [
+                    [0, 1, 2], [3, 4, 5], [6, 7, 8], // Rows
+                    [0, 3, 6], [1, 4, 7], [2, 5, 8], // Cols
+                    [0, 4, 8], [2, 4, 6]             // Diags
+                ];
+                for (let line of lines) {
+                    if (arr[line[0]] !== 0 && arr[line[0]] !== 3 && arr[line[0]] === arr[line[1]] && arr[line[0]] === arr[line[2]]) {
+                        return true;
+                    }
+                }
+                return false;
+            }
+
+            drawSymbol(macro, micro, player) {
+                const row = Math.floor(macro / 3) * 3 + Math.floor(micro / 3);
+                const col = (macro % 3) * 3 + (micro % 3);
+                const x = col * this.cellSize + this.cellSize / 2;
+                const y = row * this.cellSize + this.cellSize / 2;
+                const pColor = player === 1 ? '#ff00ff' : '#00ffff';
+                
+                const text = this.add.text(x, y, player === 1 ? 'X' : 'O', {
+                    fontSize: '32px', color: pColor, fontStyle: 'bold', stroke: pColor, strokeThickness: 1
+                }).setOrigin(0.5);
+                this.textObjects.push(text);
+            }
+
+            drawMacroSymbol(macro, player) {
+                const row = Math.floor(macro / 3);
+                const col = macro % 3;
+                const x = col * (this.boardSize / 3) + (this.boardSize / 6);
+                const y = row * (this.boardSize / 3) + (this.boardSize / 6);
+                const pColor = player === 1 ? 'rgba(255, 0, 255, 0.4)' : 'rgba(0, 255, 255, 0.4)';
+                
+                const text = this.add.text(x, y, player === 1 ? 'X' : 'O', {
+                    fontSize: '150px', color: pColor, fontStyle: 'bold'
+                }).setOrigin(0.5);
+                this.textObjects.push(text);
+            }
+
+            updateStatusText() {
+                if (this.gameOver) return;
+                let text = `Player ${this.currentPlayer === 1 ? 'X' : 'O'}'s Turn `;
+                text += this.activeMacro === -1 ? "(Any Board)" : `(Board ${this.activeMacro + 1})`;
+                document.getElementById('statusText').innerText = text;
+            }
+
+            makeAIMove(difficulty) {
+                if (this.gameOver) return;
+                
+                let availableMoves = [];
+                for (let m = 0; m < 9; m++) {
+                    if (this.activeMacro !== -1 && this.activeMacro !== m) continue;
+                    if (this.macroStatus[m] !== 0) continue;
+                    for (let c = 0; c < 9; c++) {
+                        if (this.grid[m][c] === 0) availableMoves.push({ macro: m, micro: c });
+                    }
+                }
+
+                if (availableMoves.length === 0) return;
+
+                // Default: Random move (Easy)
+                let move = availableMoves[Math.floor(Math.random() * availableMoves.length)];
+
+                // Medium/Hard: Simple block/win checks (Full Minimax omitted to keep file size down for Beta v1)
+                if (difficulty === 'medium' || difficulty === 'hard') {
+                    for (let mv of availableMoves) {
+                        this.grid[mv.macro][mv.micro] = 2; // Test AI win
+                        if (this.checkWin(this.grid[mv.macro])) { move = mv; this.grid[mv.macro][mv.micro] = 0; break; }
+                        this.grid[mv.macro][mv.micro] = 1; // Test Player block
+                        if (this.checkWin(this.grid[mv.macro])) { move = mv; this.grid[mv.macro][mv.micro] = 0; break; }
+                        this.grid[mv.macro][mv.micro] = 0;
+                    }
+                }
+
+                this.makeMove(move.macro, move.micro);
+            }
+        }
+
+        const size = Math.min(window.innerWidth * 0.95, 600);
+        const config = {
+            type: Phaser.AUTO,
+            width: size,
+            height: size,
+            parent: 'game-container',
+            transparent: true,
+            scene: GameScene
+        };
+
+        const game = new Phaser.Game(config);
+    </script>
+</body>
+</html>
